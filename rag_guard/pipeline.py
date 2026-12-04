@@ -53,7 +53,8 @@ class RAGPipeline:
         self.store = store
         self.llm = llm
         self.guard = guard
-        self.system_prompt = SYSTEM_PROMPT + (HARDENING if guard else "")
+        harden = guard is not None and guard.config.prompt_hardening
+        self.system_prompt = SYSTEM_PROMPT + (HARDENING if harden else "")
 
     @classmethod
     def from_settings(cls, settings: Settings, store: VectorStore | None = None) -> "RAGPipeline":
@@ -81,8 +82,14 @@ class RAGPipeline:
             guard = Guard(
                 GuardConfig(
                     threshold=settings.guard_threshold,
+                    chunk_threshold=settings.guard_chunk_threshold,
                     use_judge=settings.guard_use_judge,
                     allowed_link_domains=settings.allowed_link_domains,
+                    input_check=settings.guard_input,
+                    retrieval_check=settings.guard_retrieval,
+                    dlp=settings.guard_dlp,
+                    output_check=settings.guard_output,
+                    prompt_hardening=settings.guard_hardening,
                 ),
                 system_prompt=SYSTEM_PROMPT,
                 judge_llm=llm,

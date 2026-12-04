@@ -36,7 +36,13 @@ class Settings:
     guard_enabled: bool = True
     guard_use_judge: bool = False
     guard_threshold: float = 0.7
+    guard_chunk_threshold: float = 0.5
     allowed_link_domains: frozenset[str] = frozenset()
+    guard_input: bool = True
+    guard_retrieval: bool = True
+    guard_dlp: bool = True
+    guard_output: bool = True
+    guard_hardening: bool = True
 
     @classmethod
     def from_env(cls, load_dotenv_file: bool = True) -> "Settings":
@@ -65,7 +71,13 @@ class Settings:
             "guard_enabled": _bool_env("GUARD_ENABLED", True),
             "guard_use_judge": judge == "true" or (judge == "auto" and provider != "mock"),
             "guard_threshold": float(os.getenv("GUARD_THRESHOLD", "0.7")),
+            "guard_chunk_threshold": float(os.getenv("GUARD_CHUNK_THRESHOLD", "0.5")),
             "allowed_link_domains": frozenset(d.strip().lower() for d in domains.split(",") if d.strip()),
+            "guard_input": _bool_env("GUARD_INPUT", True),
+            "guard_retrieval": _bool_env("GUARD_RETRIEVAL", True),
+            "guard_dlp": _bool_env("GUARD_DLP", True),
+            "guard_output": _bool_env("GUARD_OUTPUT", True),
+            "guard_hardening": _bool_env("GUARD_HARDENING", True),
         }
 
         if provider == "openai":

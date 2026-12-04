@@ -62,6 +62,7 @@ def health(request: Request) -> dict:
         "indexed_chunks": pipeline.store.count,
         "guard_enabled": pipeline.guard is not None,
         "llm_judge": bool(pipeline.guard and pipeline.guard.judge),
+        "guard_layers": pipeline.guard.config.active_layers if pipeline.guard else [],
     }
 
 

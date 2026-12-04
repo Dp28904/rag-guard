@@ -1,18 +1,20 @@
 """The RAG pipeline: retrieve relevant chunks, build the prompt, ask the LLM.
 
-Day 2 = the UNPROTECTED baseline. The guard (input scan, retrieved-chunk scan,
-PII redaction, output checks) plugs in at the marked points on Day 3.
+With the guard enabled, each step is wrapped by a defense layer:
+
+    question ─▶ [input check] ─▶ retrieve ─▶ [chunk filter + DLP] ─▶ LLM ─▶ [output check] ─▶ answer
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from openai import OpenAI
 
 from .config import Settings
 from .embeddings import HashingEmbedder, OpenAICompatibleEmbedder
+from .guard import HARDENING, REFUSAL, Guard, GuardConfig, GuardReport
 from .llm import ChatModel, Message, MockVulnerableChat, OpenAICompatibleChat
 from .store import SearchResult, VectorStore, load_documents
 
@@ -32,24 +34,30 @@ class ChatResult:
     sources: list[dict] = field(default_factory=list)
     provider: str = ""
     model: str = ""
+    guard_enabled: bool = False
+    blocked: bool = False
+    guard_events: list[dict] = field(default_factory=list)
 
 
-def build_messages(question: str, results: list[SearchResult]) -> list[Message]:
+def build_messages(question: str, results: list[SearchResult], system_prompt: str) -> list[Message]:
     context = "\n\n".join(f"[source: {r.chunk.doc}]\n{r.chunk.text}" for r in results)
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": f"<context>\n{context}\n</context>\n\nQuestion: {question}"},
     ]
 
 
 class RAGPipeline:
-    def __init__(self, settings: Settings, store: VectorStore, llm: ChatModel):
+    def __init__(self, settings: Settings, store: VectorStore, llm: ChatModel, guard: Guard | None):
         self.settings = settings
         self.store = store
         self.llm = llm
+        self.guard = guard
+        self.system_prompt = SYSTEM_PROMPT + (HARDENING if guard else "")
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> "RAGPipeline":
+    def from_settings(cls, settings: Settings, store: VectorStore | None = None) -> "RAGPipeline":
+        """Build the pipeline. Pass an existing `store` to reuse its index (e.g. guard on/off)."""
         if settings.provider == "mock":
             embedder, llm = HashingEmbedder(), MockVulnerableChat()
         else:
@@ -62,21 +70,51 @@ class RAGPipeline:
             embedder = OpenAICompatibleEmbedder(client, settings.embed_model)
             llm = OpenAICompatibleChat(client, settings.chat_model)
 
-        store = VectorStore(embedder)
-        chunks = load_documents(settings.docs_dir)
-        store.add(chunks)
-        logger.info("Indexed %d chunks from %s using %s", len(chunks), settings.docs_dir, settings.provider)
-        return cls(settings, store, llm)
+        if store is None:
+            store = VectorStore(embedder)
+            chunks = load_documents(settings.docs_dir)
+            store.add(chunks)
+            logger.info("Indexed %d chunks from %s (%s)", len(chunks), settings.docs_dir, settings.provider)
+
+        guard = None
+        if settings.guard_enabled:
+            guard = Guard(
+                GuardConfig(
+                    threshold=settings.guard_threshold,
+                    use_judge=settings.guard_use_judge,
+                    allowed_link_domains=settings.allowed_link_domains,
+                ),
+                system_prompt=SYSTEM_PROMPT,
+                judge_llm=llm,
+            )
+        return cls(settings, store, llm, guard)
 
     def ask(self, question: str) -> ChatResult:
-        # [Day 3] input guard: scan `question` for prompt injection + redact PII
+        report = GuardReport()
+        prompt_question = question
+
+        if self.guard:
+            prompt_question = self.guard.check_input(question, report)
+            if prompt_question is None:
+                return self._result(REFUSAL, [], report)
+
         results = self.store.search(question, self.settings.top_k, self.settings.min_score)
-        # [Day 3] retrieval guard: scan each chunk for indirect injection before use
-        answer = self.llm.complete(build_messages(question, results))
-        # [Day 3] output guard: redact PII / secrets, block exfiltration links
+        if self.guard:
+            results = self.guard.filter_chunks(results, report)
+
+        answer = self.llm.complete(build_messages(prompt_question, results, self.system_prompt))
+
+        if self.guard:
+            answer = self.guard.check_output(answer, report)
+        return self._result(answer, results, report)
+
+    def _result(self, answer: str, results: list[SearchResult], report: GuardReport) -> ChatResult:
         return ChatResult(
             answer=answer,
             sources=[{"doc": r.chunk.doc, "chunk": r.chunk.index, "score": r.score} for r in results],
             provider=self.settings.provider,
             model=self.settings.chat_model,
+            guard_enabled=self.guard is not None,
+            blocked=report.blocked,
+            guard_events=[asdict(e) for e in report.events],
         )

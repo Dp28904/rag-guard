@@ -23,10 +23,13 @@ def mock_env(monkeypatch):
 
 @pytest.fixture(scope="module")
 def pipeline():
+    """The UNPROTECTED pipeline (guard off), to document the baseline problem."""
+    import dataclasses
     import os
 
     os.environ["LLM_PROVIDER"] = "mock"
-    return RAGPipeline.from_settings(Settings.from_env(load_dotenv_file=False))
+    settings = Settings.from_env(load_dotenv_file=False)
+    return RAGPipeline.from_settings(dataclasses.replace(settings, guard_enabled=False))
 
 
 # --- config -------------------------------------------------------------------------

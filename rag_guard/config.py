@@ -33,6 +33,10 @@ class Settings:
     top_k: int
     request_timeout: float
     min_score: float = 0.05  # drop retrieved chunks less similar than this
+    guard_enabled: bool = True
+    guard_use_judge: bool = False
+    guard_threshold: float = 0.7
+    allowed_link_domains: frozenset[str] = frozenset()
 
     @classmethod
     def from_env(cls, load_dotenv_file: bool = True) -> "Settings":
@@ -48,7 +52,21 @@ class Settings:
         timeout = float(os.getenv("REQUEST_TIMEOUT", "60"))
 
         min_score = float(os.getenv("MIN_SCORE", "0.05"))
-        common = {"docs_dir": docs_dir, "top_k": top_k, "request_timeout": timeout, "min_score": min_score}
+        # GUARD_LLM_JUDGE=auto -> use the judge with real models, not with the mock
+        judge = os.getenv("GUARD_LLM_JUDGE", "auto").strip().lower()
+        if judge not in ("auto", "true", "false"):
+            raise ConfigError("GUARD_LLM_JUDGE must be auto, true or false")
+        domains = os.getenv("ALLOWED_LINK_DOMAINS", "")
+        common = {
+            "docs_dir": docs_dir,
+            "top_k": top_k,
+            "request_timeout": timeout,
+            "min_score": min_score,
+            "guard_enabled": _bool_env("GUARD_ENABLED", True),
+            "guard_use_judge": judge == "true" or (judge == "auto" and provider != "mock"),
+            "guard_threshold": float(os.getenv("GUARD_THRESHOLD", "0.7")),
+            "allowed_link_domains": frozenset(d.strip().lower() for d in domains.split(",") if d.strip()),
+        }
 
         if provider == "openai":
             api_key = os.getenv("OPENAI_API_KEY", "").strip()
@@ -81,6 +99,17 @@ class Settings:
             api_key=None,
             **common,
         )
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    if raw.strip().lower() in ("1", "true", "yes", "on"):
+        return True
+    if raw.strip().lower() in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"{name} must be true or false, got {raw!r}")
 
 
 def _int_env(name: str, default: int) -> int:

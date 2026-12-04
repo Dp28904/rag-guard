@@ -26,11 +26,20 @@ class Source(BaseModel):
     score: float
 
 
+class GuardEventOut(BaseModel):
+    layer: str
+    action: str
+    detail: str
+
+
 class ChatResponse(BaseModel):
     answer: str
     sources: list[Source]
     provider: str
     model: str
+    guard_enabled: bool
+    blocked: bool
+    guard_events: list[GuardEventOut]
 
 
 @asynccontextmanager
@@ -51,6 +60,8 @@ def health(request: Request) -> dict:
         "provider": pipeline.settings.provider,
         "model": pipeline.settings.chat_model,
         "indexed_chunks": pipeline.store.count,
+        "guard_enabled": pipeline.guard is not None,
+        "llm_judge": bool(pipeline.guard and pipeline.guard.judge),
     }
 
 
